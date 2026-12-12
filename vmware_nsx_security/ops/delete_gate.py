@@ -14,8 +14,11 @@ Only endpoints the repo already calls are read: the policy and group GETs
 (``get_dfw_policy`` / ``get_group``), the policy's rules collection
 (``list_dfw_rules``), and for ``delete_group`` the reads of
 ``security_group.find_group_references`` (NSX's ``/infra/group-associations``
-for parent groups, plus the DFW and gateway-firewall rule walk).
+for parent groups, plus the DFW, gateway-firewall and IDPS rule walks).
 A rule is found by walking its policy's rules, not by a per-rule GET.
+A group's blast radius also carries ``reference_scan`` — the classes that were
+checked and those that were not — so a clean reference list is not read as
+proof the group is unused.
 
 The object itself answering 404 is not an unmeasured field — it means there is
 nothing to delete, and the ``NsxApiError`` (or a ``ValueError`` naming the list
@@ -32,7 +35,11 @@ from vmware_policy import sanitize
 from vmware_nsx_security.connection import NsxApiError
 from vmware_nsx_security.ops._validate import validate_id as _validate_id
 from vmware_nsx_security.ops.dfw_policy import policy_refusal_message
-from vmware_nsx_security.ops.security_group import find_group_references, group_refusal_message
+from vmware_nsx_security.ops.security_group import (
+    find_group_references,
+    group_refusal_message,
+    reference_scan_scope,
+)
 
 if TYPE_CHECKING:
     from vmware_nsx_security.connection import NsxClient
@@ -108,9 +115,15 @@ def refuse_unless_clear(tool: str, radius: dict[str, Any]) -> None:
 
 def preview(radius: dict[str, Any]) -> dict[str, Any]:
     """The L2 response: the blast radius, and nothing changed."""
+    unverified = (radius.get("reference_scan") or {}).get("unverified")
     if radius["blockers"] or radius["unmeasured"]:
         hint = ("Nothing was deleted. confirm=True will be refused until the blockers "
                 "are cleared and every field is measured; show blast_radius to the user.")
+    elif unverified:
+        hint = ("Nothing was deleted. Show blast_radius to the user; to delete, call again "
+                "with confirm=True once they have decided. The reference scan did not read "
+                f"{', '.join(unverified)}, so an empty reference list is not proof the "
+                "group is unused.")
     else:
         hint = ("Nothing was deleted. Show blast_radius to the user; to delete, call again "
                 "with confirm=True once they have decided.")
@@ -222,6 +235,7 @@ def group_delete_blast_radius(client: NsxClient, group_id: str) -> dict[str, Any
         "expression_count": len(expression) if isinstance(expression, list) else None,
         "reference_count": None if refs is None else len(refs),
         "references": [] if refs is None else refs[:MAX_LISTED],
+        "reference_scan": reference_scan_scope(),
     }
     blockers = [group_refusal_message(group_id, refs)] if refs else []
     return _finish(radius, unmeasured, blockers)
