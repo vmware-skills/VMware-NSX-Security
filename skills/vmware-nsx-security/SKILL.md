@@ -203,7 +203,7 @@ Errors return
 | Security Groups | `list_groups` | Read | List all security groups with expression count |
 | | `get_group` | Read | Get group details: expression criteria + up to 50 effective VM members |
 | | `create_group` | Write | Create group with tag/IP/segment membership criteria (tag matched as "scope\|tag"; multiple criteria ORed) |
-| | `delete_group` | Write | Delete group — previews unless `confirm=True`; refuses if referenced by rules/scopes or a parent group, or if the scan fails |
+| | `delete_group` | Write | Delete group — previews unless `confirm=True`; refuses if referenced by DFW/gateway/IDPS rules or scopes, or a parent group, or if the scan fails; `reference_scan` names the classes not read |
 | VM Tags | `list_vm_tags` | Read | List NSX tags on a VM by display name |
 | | `apply_vm_tag` | Write | Apply a scope/value tag to a VM (additive, preserves existing tags) |
 | | `remove_vm_tag` | Write | Remove a scope/value tag from a VM (other tags preserved; may change dynamic group membership) |
@@ -255,9 +255,9 @@ vmware-nsx-security doctor [--skip-auth]
 
 `delete_dfw_policy` checks for active rules before deleting. Use `vmware-nsx-security rule list <policy-id>` to see which rules need to be removed first. Then delete each rule individually before retrying the policy deletion.
 
-### "Cannot delete group — referenced by DFW rules"
+### "Cannot delete group — referenced by rules or a parent group"
 
-`delete_group` scans DFW and gateway policies for the group in rule source_groups, destination_groups and applied-to scope, plus policy-level scope, and checks parent groups. Remove the group from those references first (via `update_dfw_rule` replacing the group path with 'ANY' or another group), then retry. If the error says the reference scan itself failed, deletion was aborted as a precaution — verify NSX connectivity with `vmware-nsx-security doctor` and retry.
+`delete_group` scans parent groups (NSX `group-associations`) and walks DFW, gateway-firewall and IDPS policies for the group in rule sources, destinations and applied-to scope, plus policy-level scope. Remove the group from those references first (via `update_dfw_rule` for a DFW rule, or the matching NSX policy editor), then retry. `reference_scan` in the response names the classes checked and those **not read** — `service_insertion` and `load_balancer` — so an empty reference list is not proof the group is unused: NSX can still refuse the delete, or the delete can leave a dangling reference there. If the error says the reference scan itself failed, deletion was aborted as a precaution — verify NSX connectivity with `vmware-nsx-security doctor` and retry.
 
 ### "No virtual machine named ... exists in the NSX fabric inventory"
 

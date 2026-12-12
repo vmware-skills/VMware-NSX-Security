@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from vmware_policy import paginated, sanitize
 
+from vmware_nsx_security.connection import NsxApiError
 from vmware_nsx_security.ops._paginate import (
     DEFAULT_LIMIT,
     known_total,
@@ -43,7 +44,33 @@ _GROUP_ASSOCIATIONS = "/policy/api/v1/infra/group-associations"
 # conformance scanner can check every path this walk reads.
 _SECURITY_POLICIES = "/policy/api/v1/infra/domains/default/security-policies"
 _GATEWAY_POLICIES = "/policy/api/v1/infra/domains/default/gateway-policies"
+# IDPS (intrusion-service) policies are the other rule family NSX can evaluate
+# against a group. Both paths are in the vendored path-only spec index (NSX 4.2
+# SDK url_templates), so they are checked rather than assumed. Their rule body's
+# field names are NOT in that index, which is why ``_idps_references`` searches
+# the whole rule for the group path instead of reading ``source_groups`` /
+# ``destination_groups`` / ``scope``.
+_IDPS_POLICIES = "/policy/api/v1/infra/domains/default/intrusion-service-policies"
+_IDPS_GATEWAY_POLICIES = (
+    "/policy/api/v1/infra/domains/default/intrusion-service-gateway-policies"
+)
 _RULE_GROUP_FIELDS = ("source_groups", "destination_groups", "scope")
+
+#: Reference classes ``find_group_references`` walks.
+_REFERENCE_CLASSES_CHECKED = (
+    "parent_groups",
+    "dfw_policies",
+    "gateway_policies",
+    "idps_policies",
+    "idps_gateway_policies",
+)
+#: Classes that may hold a group reference but are NOT read here. A group
+#: delete can still be refused by NSX (409) through one of them, so an empty
+#: reference list is never evidence that the group is unused.
+_REFERENCE_CLASSES_UNVERIFIED = (
+    "service_insertion",
+    "load_balancer",
+)
 
 #: Walk whole collections: a reference past a capped page would be missed.
 _REFERENCE_WALK_LIMIT = 1_000_000
@@ -282,6 +309,23 @@ def create_group(
     return result
 
 
+def reference_scan_scope() -> dict[str, list[str]]:
+    """Which reference classes the group-delete guard reads, and which it does not.
+
+    ``checked`` is what :func:`find_group_references` walked. ``unverified``
+    names classes that may hold a reference but are not read here, so an empty
+    reference list means "none in the checked classes" — never "the group is
+    unused". NSX still refuses a delete those references block.
+
+    Returns fresh lists on every call: a caller mutating its copy must not
+    change what the next caller is told.
+    """
+    return {
+        "checked": list(_REFERENCE_CLASSES_CHECKED),
+        "unverified": list(_REFERENCE_CLASSES_UNVERIFIED),
+    }
+
+
 def group_references(associations: list[dict]) -> list[str]:
     """``TargetType:name`` for each entity a group-associations call returned."""
     return [
@@ -291,32 +335,60 @@ def group_references(associations: list[dict]) -> list[str]:
     ]
 
 
+def _read_reference_collection(
+    client: NsxClient, path: str, *, params: dict[str, Any] | None = None
+) -> list[dict]:
+    rows = client.get_all(path, params=params, limit=_REFERENCE_WALK_LIMIT)
+    # get_all returns a plain list at the cap, even when a cursor remains.
+    if len(rows) >= _REFERENCE_WALK_LIMIT:
+        raise NsxApiError("Reference scan reached its limit; results may be incomplete")
+    return rows
+
+
 def find_group_references(client: NsxClient, group_id: str) -> list[str]:
     """Every entity this skill can see that references the group.
 
     * parent groups, from ``GET /infra/group-associations?intent_path=<group>``;
     * DFW and gateway-firewall policies whose applied-to names the group, and
-      their rules whose sources, destinations or applied-to name it.
+      their rules whose sources, destinations or applied-to name it;
+    * IDPS (intrusion-service) policies and rules whose body names the group.
 
-    Other reference classes (load balancer, IDS/IPS, service insertion) are not
-    read here; NSX refuses a delete they block. Any read failure propagates:
-    the caller must not read "could not look" as "no references".
+    Other reference classes — ``service_insertion`` and ``load_balancer``
+    (see :func:`reference_scan_scope`) — are not read here. NSX still refuses
+    a delete they block, and such a reference can also survive a delete that
+    this scan allowed. Any read failure propagates: the caller must not read
+    "could not look" as "no references".
+
+    The IDPS rule bodies are searched whole for the group path, because the
+    vendored path-only spec index confirms their collection endpoints but not
+    their field names. Searching whole is only able to over-report, which
+    refuses a delete — never to hide a reference behind a guessed field name.
     """
     group_path = f"/infra/domains/default/groups/{group_id}"
-    parents = client.get_all(
-        _GROUP_ASSOCIATIONS, params={"intent_path": group_path}, limit=_REFERENCE_WALK_LIMIT
+    parents = _read_reference_collection(
+        client, _GROUP_ASSOCIATIONS, params={"intent_path": group_path}
     )
     refs = group_references(parents)
-    for policy in client.get_all(_SECURITY_POLICIES, limit=_REFERENCE_WALK_LIMIT):
-        rules = client.get_all(
-            f"{_SECURITY_POLICIES}/{policy.get('id')}/rules", limit=_REFERENCE_WALK_LIMIT
+    for policy in _read_reference_collection(client, _SECURITY_POLICIES):
+        rules = _read_reference_collection(
+            client, f"{_SECURITY_POLICIES}/{policy.get('id')}/rules"
         )
         refs += _policy_references("SecurityPolicy", policy, rules, group_path)
-    for policy in client.get_all(_GATEWAY_POLICIES, limit=_REFERENCE_WALK_LIMIT):
-        rules = client.get_all(
-            f"{_GATEWAY_POLICIES}/{policy.get('id')}/rules", limit=_REFERENCE_WALK_LIMIT
+    for policy in _read_reference_collection(client, _GATEWAY_POLICIES):
+        rules = _read_reference_collection(
+            client, f"{_GATEWAY_POLICIES}/{policy.get('id')}/rules"
         )
         refs += _policy_references("GatewayPolicy", policy, rules, group_path)
+    for policy in _read_reference_collection(client, _IDPS_POLICIES):
+        rules = _read_reference_collection(
+            client, f"{_IDPS_POLICIES}/{policy.get('id')}/rules"
+        )
+        refs += _idps_references("IDPSPolicy", policy, rules, group_path)
+    for policy in _read_reference_collection(client, _IDPS_GATEWAY_POLICIES):
+        rules = _read_reference_collection(
+            client, f"{_IDPS_GATEWAY_POLICIES}/{policy.get('id')}/rules"
+        )
+        refs += _idps_references("IDPSGatewayPolicy", policy, rules, group_path)
     return refs
 
 
@@ -333,6 +405,40 @@ def _policy_references(
     return refs
 
 
+def _idps_references(
+    kind: str, policy: dict, rules: list[dict], group_path: str
+) -> list[str]:
+    """Where one IDPS policy names the group.
+
+    The rule body's field names are not in the vendored path-only spec index,
+    so a rule matches when the group path is a value anywhere inside it. That
+    can only over-report (refuse a delete NSX might have allowed); a guessed
+    field name could miss a real reference instead.
+    """
+    name = sanitize(str(policy.get("display_name") or policy.get("id", "unknown")))
+    refs = (
+        [f"{kind}:{name} (applied-to)"]
+        if _names_group(policy.get("scope"), group_path)
+        else []
+    )
+    for rule in rules:
+        if _names_group(rule, group_path):
+            rule_name = sanitize(str(rule.get("display_name") or rule.get("id", "unknown")))
+            refs.append(f"{kind}:{name}/{rule_name}")
+    return refs
+
+
+def _names_group(value: Any, group_path: str) -> bool:
+    """True when ``value`` is, or contains, the group's exact policy path."""
+    if isinstance(value, str):
+        return value == group_path
+    if isinstance(value, dict):
+        return any(_names_group(v, group_path) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_names_group(v, group_path) for v in value)
+    return False
+
+
 def group_refusal_message(group_id: str, refs: list[str]) -> str:
     """Teaching text for a group delete refused because something references it."""
     # The reference list comes from NSX and is unbounded: six references at
@@ -345,31 +451,32 @@ def group_refusal_message(group_id: str, refs: list[str]) -> str:
     more = f" (+{len(refs) - 3} more)" if len(refs) > 3 else ""
     return (
         f"Cannot delete this security group: {len(refs)} entity/entities "
-        "still reference it. Run list_dfw_rules on each referencing "
-        "SecurityPolicy, then use update_dfw_rule to drop the group from "
-        "that rule's sources or destinations (or delete_dfw_rule), and "
-        f"retry. Group: '{group_id}'. Referenced by: {shown}{more}"
+        "still reference it. Remove the group from each listed policy or rule "
+        "(a DFW rule: list_dfw_rules, update_dfw_rule, or delete_dfw_rule), "
+        f"then retry. Group: '{group_id}'. Referenced by: {shown}{more}"
     )
 
 
-def delete_group(client: NsxClient, group_id: str) -> dict[str, str]:
+def delete_group(client: NsxClient, group_id: str) -> dict[str, Any]:
     """Delete a security group after checking what references it.
 
     Reads parent groups through NSX's ``/infra/group-associations`` and walks
-    DFW and gateway-firewall rules for the group's path (see
+    DFW, gateway-firewall and IDPS policy rules for the group's path (see
     :func:`find_group_references`). Before 2026-09-19 this read
     ``.../groups/<id>/group-associations``, a path NSX does not have, so the
     check could never succeed on a real NSX.
 
     Fails safe: if any reference read errors, deletion is aborted rather than
-    proceeding blind.
+    proceeding blind. The scan cannot see every reference class — the response
+    carries ``reference_scan`` naming the ``checked`` and ``unverified``
+    classes, so an empty reference list is not read as "unused".
 
     Args:
         client: Authenticated NsxClient instance.
         group_id: ID of the group to delete.
 
     Returns:
-        Dict with 'status' and 'message' keys on success.
+        Dict with 'status', 'message' and 'reference_scan' keys on success.
 
     Raises:
         ValueError: If the group is referenced by any entity, or if the
@@ -391,7 +498,11 @@ def delete_group(client: NsxClient, group_id: str) -> dict[str, str]:
 
     client.delete(f"{_GROUPS_BASE}/{group_id}")
     _log.info("Deleted security group: %s", group_id)
-    return {"status": "deleted", "message": f"Security group '{group_id}' deleted."}
+    return {
+        "status": "deleted",
+        "message": f"Security group '{group_id}' deleted.",
+        "reference_scan": reference_scan_scope(),
+    }
 
 
 def _group_excluded(group: dict, index: ExclusionIndex) -> bool | None:

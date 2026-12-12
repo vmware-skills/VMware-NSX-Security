@@ -146,10 +146,14 @@ def delete_group(group_id: str, confirm: bool = False, target: Optional[str] = N
     they have not seen the blast radius yet.
 
     confirm=True refuses if anything still references the group (parent
-    groups from NSX's group-associations API; DFW and gateway-firewall rules
-    and policy applied-to, by walking the rules), and refuses if that check
-    itself fails (fail-safe). When the refusal names a DFW rule, retarget it with
-    update_dfw_rule or drop it with delete_dfw_rule first. Returns {"action":
+    groups from NSX's group-associations API; DFW, gateway-firewall and IDPS
+    policies and their rules, including policy applied-to), and refuses if
+    that check itself fails (fail-safe). When the refusal names a DFW rule,
+    retarget it with update_dfw_rule or drop it with delete_dfw_rule first.
+    'reference_scan' in blast_radius names the checked and unverified classes:
+    service_insertion and load_balancer are NOT read, so an empty reference
+    list is not proof the group is unused — NSX can still refuse the delete
+    with 409, or a reference there can be left dangling. Returns {"action":
     "preview" | "deleted", "blast_radius": ...}, else {"error", "hint",
     "blast_radius"?}.
 
