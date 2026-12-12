@@ -234,11 +234,11 @@ vmware-nsx-security traceflow run <src-lport-id> \
 
 ### 安全性
 
-- **依赖检查**：有活跃规则时不允许删除策略；被 DFW、网关防火墙、IDPS 或重定向规则/作用域引用、属于某个父组、出现在服务插入安全排除列表、或被 LB 虚拟服务器访问列表引用的安全组不允许删除；引用扫描失败时中止删除，`reference_scan` 列出已检查与未读取的引用类别
+- **依赖检查**：有活跃规则时不允许删除策略；被 DFW、网关防火墙、IDPS 或重定向规则/作用域引用、属于某个父组、出现在 DFW 排除列表、服务插入安全排除列表或服务配置文件/实例的组关联中、或被 LB 虚拟服务器访问列表引用的安全组不允许删除；引用扫描失败时中止删除，`reference_scan` 列出已检查与未读取的引用类别，并带 `coverage_note`（仅默认 domain；空列表不能证明未被使用）
 - **审计日志**：所有写操作记录到 `~/.vmware-nsx-security/audit.log`（JSON Lines 格式）
 - **输入验证**：ID 字符集校验；API 返回文本经过 `_sanitize()` 清洗，防止提示注入
 - **Dry-run 模式**：CLI 写命令均支持 `--dry-run` 预览
-- **MCP 删除预览**：`delete_dfw_policy`、`delete_dfw_rule`、`delete_group` 默认只预览 —— 不传 `confirm=True` 时返回 `blast_radius`（将删除什么、`blockers`、`unmeasured`），不删除任何东西；仍有阻塞项或有读取失败时，`confirm=True` 会被拒绝。安全组的 `blast_radius` 另含 `reference_scan` —— 已检查与未读取的引用类别；预览仍会说明空引用列表不能证明该组未被使用
+- **MCP 删除预览**：`delete_dfw_policy`、`delete_dfw_rule`、`delete_group` 默认只预览 —— 不传 `confirm=True` 时返回 `blast_radius`（将删除什么、`blockers`、`unmeasured`），不删除任何东西；仍有阻塞项或有读取失败时，`confirm=True` 会被拒绝。安全组的 `blast_radius` 另含 `reference_scan` —— 已检查与未读取的引用类别，以及 `coverage_note`（仅默认 domain）；预览仍会说明空引用列表不能证明该组未被使用
 - **凭据安全**：密码仅从环境变量读取，永不写入 config.yaml
 
 #### 配套 Skill

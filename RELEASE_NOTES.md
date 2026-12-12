@@ -1,8 +1,8 @@
 ## Unreleased — Service-insertion and load-balancer reference scans
 
-`delete_group` now also scans the service-insertion security exclude list, redirection policies and their rules, and load-balancer virtual servers for the group's policy path, using only endpoints present in the vendored NSX 4.2 spec index. `reference_scan.unverified` is now empty; an empty reference list is still not proof the group is unused, because a reference can be added after the scan. No version change.
+`delete_group` now also reads the DFW exclusion list (`system_owned=true`), and scans the service-insertion security exclude list, redirection policies and their rules, policy service profiles plus manager service profiles/instances through their group-association endpoints, and load-balancer virtual servers for the group's policy path, using only endpoints present in the vendored NSX 4.2 spec index. `reference_scan.unverified` is now empty and `reference_scan.coverage_note` states the scope: the default domain only, and an empty reference list is not proof the group is unused because a reference can be added after the scan. The CLI prints that note after a successful delete. No version change.
 
-`delete_group` 现在还会扫描服务插入安全排除列表、重定向策略及其规则、以及 LB 虚拟服务器中的组策略路径，仅使用仓内 NSX 4.2 规范索引中存在的端点。`reference_scan.unverified` 现为空；空引用列表仍不能证明该组未被使用，因为扫描之后仍可能新增引用。不改变版本号。
+`delete_group` 现在还会读取 DFW 排除列表（`system_owned=true`），并扫描服务插入安全排除列表、重定向策略及其规则、策略服务配置文件以及 Manager 服务配置文件/实例的组关联端点、以及 LB 虚拟服务器中的组策略路径，仅使用仓内 NSX 4.2 规范索引中存在的端点。`reference_scan.unverified` 现为空，`reference_scan.coverage_note` 说明范围仅默认 domain，且空引用列表不能证明该组未被使用，因为扫描之后仍可能新增引用。CLI 在删除成功后打印该说明。不改变版本号。
 
 ## v1.17.5 (2026-12-12) — Conservative group reference scans
 
