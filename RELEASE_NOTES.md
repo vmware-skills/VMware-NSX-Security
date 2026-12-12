@@ -1,3 +1,9 @@
+## v1.17.5 (2026-12-12) — Conservative group reference scans
+
+Scan IDPS references and refuse truncated scans; explicitly retain unverified service-insertion/load-balancer coverage.
+
+补查 IDPS 引用，扫描截断时保守拒绝删除，保留未核引用类别。
+
 ## v1.17.4 (2026-11-19) — Compatible MCP result contracts
 
 Use shared offset continuation calculations and offset-aware envelopes where applicable. Requires vmware-policy>=1.26.0. Tool names, arguments, defaults and confirmation checks are unchanged.
