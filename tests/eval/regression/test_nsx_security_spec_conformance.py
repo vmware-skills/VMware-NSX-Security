@@ -46,7 +46,8 @@ _ALLOWLIST = {
 #: Functions that forward a caller's path to the client: name -> (positional
 #: index, keyword) of that path. Their call sites are checked like client calls.
 _FORWARDERS = {"search_by_name": (2, "collection_path"),
-               "_read_reference_collection": (1, "path")}
+               "_read_reference_collection": (1, "path"),
+               "_read_reference_object": (1, "path")}
 
 #: Client calls whose path is a parameter of the enclosing function — the
 #: forwarding itself, whose callers are checked. (file, function, parameter).
@@ -54,6 +55,7 @@ _FORWARDING_SITES = {
     ("vmware_nsx_security/connection.py", "get_all", "path"),
     ("vmware_nsx_security/ops/_search.py", "search_by_name", "collection_path"),
     ("vmware_nsx_security/ops/security_group.py", "_read_reference_collection", "path"),
+    ("vmware_nsx_security/ops/security_group.py", "_read_reference_object", "path"),
 }
 
 #: The path delete_group used to read. It must be rejected (positive control).

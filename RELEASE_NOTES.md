@@ -1,3 +1,9 @@
+## Unreleased — Service-insertion and load-balancer reference scans
+
+`delete_group` now also scans the service-insertion security exclude list, redirection policies and their rules, and load-balancer virtual servers for the group's policy path, using only endpoints present in the vendored NSX 4.2 spec index. `reference_scan.unverified` is now empty; an empty reference list is still not proof the group is unused, because a reference can be added after the scan. No version change.
+
+`delete_group` 现在还会扫描服务插入安全排除列表、重定向策略及其规则、以及 LB 虚拟服务器中的组策略路径，仅使用仓内 NSX 4.2 规范索引中存在的端点。`reference_scan.unverified` 现为空；空引用列表仍不能证明该组未被使用，因为扫描之后仍可能新增引用。不改变版本号。
+
 ## v1.17.5 (2026-12-12) — Conservative group reference scans
 
 Scan IDPS references and refuse truncated scans; explicitly retain unverified service-insertion/load-balancer coverage.

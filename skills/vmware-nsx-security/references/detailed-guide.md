@@ -236,11 +236,11 @@ entries carry `reason` + `acl_rule_id`), and a `dfw_hits` summary.
 
 ### Safety
 
-- **Dependency checks**: Cannot delete a policy with active rules, or a group referenced by DFW, gateway-firewall or IDPS rules/scopes or by a parent group; group deletion aborts if the reference scan fails, and `reference_scan` names the classes it did not read
+- **Dependency checks**: Cannot delete a policy with active rules, or a group referenced by DFW, gateway-firewall, IDPS or redirection rules/scopes, by a parent group, by the service-insertion security exclude list, or by an LB virtual-server access list; group deletion aborts if the reference scan fails, and `reference_scan` names the classes checked and any not read
 - **Audit logging**: All write ops logged to `~/.vmware-nsx-security/audit.log`
 - **Input validation**: IDs validated; all API text sanitized against prompt injection
 - **Dry-run mode**: All CLI write commands support `--dry-run`
-- **MCP delete preview**: `delete_dfw_policy`, `delete_dfw_rule` and `delete_group` preview by default — without `confirm=True` they return `blast_radius` (what would be removed, `blockers`, `unmeasured`) and delete nothing; `confirm=True` is refused while a blocker remains or a read failed. A group's `blast_radius` also carries `reference_scan` — the reference classes checked and those not read
+- **MCP delete preview**: `delete_dfw_policy`, `delete_dfw_rule` and `delete_group` preview by default — without `confirm=True` they return `blast_radius` (what would be removed, `blockers`, `unmeasured`) and delete nothing; `confirm=True` is refused while a blocker remains or a read failed. A group's `blast_radius` also carries `reference_scan` — the reference classes checked and any not read; the preview still says an empty list is not proof the group is unused
 - **Credential safety**: Passwords only from env vars, never in config files
 
 #### Companion Skills

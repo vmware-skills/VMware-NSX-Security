@@ -14,11 +14,13 @@ Only endpoints the repo already calls are read: the policy and group GETs
 (``get_dfw_policy`` / ``get_group``), the policy's rules collection
 (``list_dfw_rules``), and for ``delete_group`` the reads of
 ``security_group.find_group_references`` (NSX's ``/infra/group-associations``
-for parent groups, plus the DFW, gateway-firewall and IDPS rule walks).
+for parent groups, plus the DFW, gateway-firewall, IDPS and redirection rule
+walks, the service-insertion security exclude list and LB virtual servers).
 A rule is found by walking its policy's rules, not by a per-rule GET.
 A group's blast radius also carries ``reference_scan`` — the classes that were
-checked and those that were not — so a clean reference list is not read as
-proof the group is unused.
+checked and those that were not — and the preview always says an empty
+reference list is not proof the group is unused: a reference can be added
+after the scan.
 
 The object itself answering 404 is not an unmeasured field — it means there is
 nothing to delete, and the ``NsxApiError`` (or a ``ValueError`` naming the list
@@ -126,7 +128,8 @@ def preview(radius: dict[str, Any]) -> dict[str, Any]:
                 "group is unused.")
     else:
         hint = ("Nothing was deleted. Show blast_radius to the user; to delete, call again "
-                "with confirm=True once they have decided.")
+                "with confirm=True once they have decided. An empty reference list is not "
+                "proof the group is unused — a reference can be added after this scan.")
     return {"action": "preview", "blast_radius": radius, "hint": hint}
 
 
