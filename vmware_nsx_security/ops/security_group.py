@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from vmware_policy import paginated, sanitize
 
+from vmware_nsx_security.connection import NsxApiError
 from vmware_nsx_security.ops._paginate import (
     DEFAULT_LIMIT,
     known_total,
@@ -334,6 +335,16 @@ def group_references(associations: list[dict]) -> list[str]:
     ]
 
 
+def _read_reference_collection(
+    client: NsxClient, path: str, *, params: dict[str, Any] | None = None
+) -> list[dict]:
+    rows = client.get_all(path, params=params, limit=_REFERENCE_WALK_LIMIT)
+    # get_all returns a plain list at the cap, even when a cursor remains.
+    if len(rows) >= _REFERENCE_WALK_LIMIT:
+        raise NsxApiError("Reference scan reached its limit; results may be incomplete")
+    return rows
+
+
 def find_group_references(client: NsxClient, group_id: str) -> list[str]:
     """Every entity this skill can see that references the group.
 
@@ -354,28 +365,28 @@ def find_group_references(client: NsxClient, group_id: str) -> list[str]:
     refuses a delete — never to hide a reference behind a guessed field name.
     """
     group_path = f"/infra/domains/default/groups/{group_id}"
-    parents = client.get_all(
-        _GROUP_ASSOCIATIONS, params={"intent_path": group_path}, limit=_REFERENCE_WALK_LIMIT
+    parents = _read_reference_collection(
+        client, _GROUP_ASSOCIATIONS, params={"intent_path": group_path}
     )
     refs = group_references(parents)
-    for policy in client.get_all(_SECURITY_POLICIES, limit=_REFERENCE_WALK_LIMIT):
-        rules = client.get_all(
-            f"{_SECURITY_POLICIES}/{policy.get('id')}/rules", limit=_REFERENCE_WALK_LIMIT
+    for policy in _read_reference_collection(client, _SECURITY_POLICIES):
+        rules = _read_reference_collection(
+            client, f"{_SECURITY_POLICIES}/{policy.get('id')}/rules"
         )
         refs += _policy_references("SecurityPolicy", policy, rules, group_path)
-    for policy in client.get_all(_GATEWAY_POLICIES, limit=_REFERENCE_WALK_LIMIT):
-        rules = client.get_all(
-            f"{_GATEWAY_POLICIES}/{policy.get('id')}/rules", limit=_REFERENCE_WALK_LIMIT
+    for policy in _read_reference_collection(client, _GATEWAY_POLICIES):
+        rules = _read_reference_collection(
+            client, f"{_GATEWAY_POLICIES}/{policy.get('id')}/rules"
         )
         refs += _policy_references("GatewayPolicy", policy, rules, group_path)
-    for policy in client.get_all(_IDPS_POLICIES, limit=_REFERENCE_WALK_LIMIT):
-        rules = client.get_all(
-            f"{_IDPS_POLICIES}/{policy.get('id')}/rules", limit=_REFERENCE_WALK_LIMIT
+    for policy in _read_reference_collection(client, _IDPS_POLICIES):
+        rules = _read_reference_collection(
+            client, f"{_IDPS_POLICIES}/{policy.get('id')}/rules"
         )
         refs += _idps_references("IDPSPolicy", policy, rules, group_path)
-    for policy in client.get_all(_IDPS_GATEWAY_POLICIES, limit=_REFERENCE_WALK_LIMIT):
-        rules = client.get_all(
-            f"{_IDPS_GATEWAY_POLICIES}/{policy.get('id')}/rules", limit=_REFERENCE_WALK_LIMIT
+    for policy in _read_reference_collection(client, _IDPS_GATEWAY_POLICIES):
+        rules = _read_reference_collection(
+            client, f"{_IDPS_GATEWAY_POLICIES}/{policy.get('id')}/rules"
         )
         refs += _idps_references("IDPSGatewayPolicy", policy, rules, group_path)
     return refs

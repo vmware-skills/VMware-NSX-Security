@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pytest
 
-from vmware_nsx_security.connection import NsxApiError
+from vmware_nsx_security.connection import NsxApiError, NsxClient
 
 _GROUPS = "/policy/api/v1/infra/domains/default/groups"
 _GROUP_PATH = "/infra/domains/default/groups/web-vms"
@@ -169,3 +169,34 @@ def test_a_clean_preview_warns_that_some_reference_classes_were_not_read() -> No
     assert radius["reference_scan"]["unverified"]
     hint = preview(radius)["hint"]
     assert "not proof" in hint.lower() or "does not prove" in hint.lower() or "not read" in hint.lower()
+
+
+@pytest.mark.parametrize("limit", [2, 3])
+def test_cursor_scan_refuses_incomplete_or_late_rule_reference(monkeypatch, limit):
+    from vmware_nsx_security.ops import security_group
+    from vmware_nsx_security.ops.delete_gate import group_delete_blast_radius
+
+    rules = f"{_IDPS}/ids-pol/rules"
+
+    class PagedClient(FakeNsx):
+        get_all = NsxClient.get_all
+
+        def get(self, path, params=None):
+            if path == _IDPS:
+                return {"results": [{"id": "ids-pol"}]}
+            if path == rules:
+                if (params or {}).get("cursor") == "next":
+                    return {"results": [{"id": "late", "scope": [_GROUP_PATH]}]}
+                rows = [{"id": "early"}, {"id": "other"}] if limit == 2 else [{"id": "early"}]
+                return {"results": rows, "cursor": "next"}
+            return {"results": []}
+
+    # The policy collection itself must finish so this test can exercise rules.
+    monkeypatch.setattr(security_group, "_REFERENCE_WALK_LIMIT", limit)
+    client = PagedClient()
+    message = _refusal(client)
+    if limit == 2:
+        assert "scan reached its limit" in message
+        assert group_delete_blast_radius(client, "web-vms")["unmeasured"]
+    else:
+        assert "IDPSPolicy:ids-pol/late" in message
