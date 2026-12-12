@@ -45,13 +45,15 @@ _ALLOWLIST = {
 
 #: Functions that forward a caller's path to the client: name -> (positional
 #: index, keyword) of that path. Their call sites are checked like client calls.
-_FORWARDERS = {"search_by_name": (2, "collection_path")}
+_FORWARDERS = {"search_by_name": (2, "collection_path"),
+               "_read_reference_collection": (1, "path")}
 
 #: Client calls whose path is a parameter of the enclosing function — the
 #: forwarding itself, whose callers are checked. (file, function, parameter).
 _FORWARDING_SITES = {
     ("vmware_nsx_security/connection.py", "get_all", "path"),
     ("vmware_nsx_security/ops/_search.py", "search_by_name", "collection_path"),
+    ("vmware_nsx_security/ops/security_group.py", "_read_reference_collection", "path"),
 }
 
 #: The path delete_group used to read. It must be rejected (positive control).
@@ -300,3 +302,10 @@ def test_forwarder_call_sites_are_checked() -> None:
 
 def test_dict_get_is_not_a_client_call() -> None:
     assert _scan_source("def f(policy):\n    policy.get('id')\n").unresolved == []
+
+
+def test_reference_collection_forwarder_checks_its_callers():
+    scanner = _scan_source('def f(client):\n    return _read_reference_collection(client, "/invented/api/path")\n')
+    assert not scanner.unresolved
+    assert [path for _, path in scanner.calls] == ["/invented/api/path"]
+    assert not _matches_spec(scanner.calls[0][1], _spec_segment_lists())
