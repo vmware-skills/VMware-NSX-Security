@@ -1,4 +1,10 @@
-## Unreleased — Service-insertion and load-balancer reference scans
+## v1.18.0 (2026-12-13)
+
+Extend conservative group-deletion reference scans to exclusion lists, service insertion and load balancers; retain scope and race limitations.
+
+Validation details and remaining device/SDK limits are retained in the following entries. Local synthetic checks do not establish new live backend compatibility.
+
+### Included change — Service-insertion and load-balancer reference scans
 
 `delete_group` now also reads the DFW exclusion list (`system_owned=true`), and scans the service-insertion security exclude list, redirection policies and their rules, policy service profiles plus manager service profiles/instances through their group-association endpoints, and load-balancer virtual servers for the group's policy path, using only endpoints present in the vendored NSX 4.2 spec index. `reference_scan.unverified` is now empty and `reference_scan.coverage_note` states the scope: the default domain only, and an empty reference list is not proof the group is unused because a reference can be added after the scan. The CLI prints that note after a successful delete. No version change.
 
