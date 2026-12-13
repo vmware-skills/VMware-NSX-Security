@@ -2,6 +2,18 @@
 
 # VMware-NSX-Security
 
+<!-- weekly-highlights:2026-12-07:start -->
+## This week — 7–13 December 2026
+
+Based on main and published releases at the time of this update.
+
+- Released 1.17.5 and 1.18.0: group-delete checks now include IDPS, DFW exclusions, service insertion and load-balancer references; failed or truncated reads refuse deletion.
+- Previews and results expose scan scope and limitations. A clean scan is not proof a group is unused: coverage is limited to the default domain and references can change after inspection.
+- API-contract and synthetic checks passed; live NSX behavior remains unverified for this batch.
+
+See [release notes](RELEASE_NOTES.md) for details.
+<!-- weekly-highlights:2026-12-07:end -->
+
 <a id="readme-overview"></a>
 
 Investigate and manage NSX/vDefend security policies.
