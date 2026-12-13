@@ -7,12 +7,12 @@
     "url": "https://github.com/vmware-skills/VMware-NSX-Security",
     "source": "github"
   },
-  "version": "1.17.5",
+  "version": "1.18.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "vmware-nsx-security",
-      "version": "1.17.5",
+      "version": "1.18.0",
       "runtimeHint": "uvx",
       "packageArguments": [
         {
