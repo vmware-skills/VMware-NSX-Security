@@ -24,7 +24,11 @@ from vmware_nsx_security.ops._paginate import (
 )
 from vmware_nsx_security.ops._search import search_by_name
 from vmware_nsx_security.ops._validate import validate_id as _validate_id
-from vmware_nsx_security.ops.exclusion import ExclusionIndex, exclusion_index
+from vmware_nsx_security.ops.exclusion import (
+    ExclusionIndex,
+    excluded_groups,
+    exclusion_index,
+)
 
 if TYPE_CHECKING:
     from vmware_nsx_security.connection import NsxClient
@@ -54,22 +58,49 @@ _IDPS_POLICIES = "/policy/api/v1/infra/domains/default/intrusion-service-policie
 _IDPS_GATEWAY_POLICIES = (
     "/policy/api/v1/infra/domains/default/intrusion-service-gateway-policies"
 )
+# Service insertion and load balancers can name a group too. All reads below
+# are in the vendored path-only spec index (NSX 4.2 SDK url_templates):
+#   * the SI security exclude list is one object, ``members`` holds group paths;
+#   * redirection policies hold rules, whose group-bearing fields vary by release;
+#   * policy service profiles and manager service profiles/instances expose
+#     group-association endpoints (``ServiceProfileGroups`` /
+#     ``ServiceProfileNSGroups`` / ``ServiceInstanceNSGroups``);
+#   * LB virtual servers carry an access-list control that points at a group.
+# Their field names are not all in that index, so each body is searched whole
+# for the group path, as the IDPS walk does: that can only over-report.
+_SI_EXCLUDE_LIST = "/policy/api/v1/infra/settings/service-insertion/security/exclude-list"
+_SI_SERVICE_REFERENCES = "/policy/api/v1/infra/service-references"
+_SI_MANAGER_SERVICES = "/api/v1/serviceinsertion/services"
+_REDIRECTION_POLICIES = "/policy/api/v1/infra/domains/default/redirection-policies"
+_LB_VIRTUAL_SERVERS = "/policy/api/v1/infra/lb-virtual-servers"
 _RULE_GROUP_FIELDS = ("source_groups", "destination_groups", "scope")
 
-#: Reference classes ``find_group_references`` walks.
+#: Reference classes ``find_group_references`` reads.
 _REFERENCE_CLASSES_CHECKED = (
     "parent_groups",
     "dfw_policies",
     "gateway_policies",
     "idps_policies",
     "idps_gateway_policies",
-)
-#: Classes that may hold a group reference but are NOT read here. A group
-#: delete can still be refused by NSX (409) through one of them, so an empty
-#: reference list is never evidence that the group is unused.
-_REFERENCE_CLASSES_UNVERIFIED = (
+    "dfw_exclusion_list",
     "service_insertion",
+    "service_insertion_service_profiles",
+    "service_insertion_service_instances",
     "load_balancer",
+)
+#: Classes that may hold a group reference but are NOT read here. Currently
+#: empty, but an empty reference list is still never evidence that the group is
+#: unused: NSX can add a reference after this scan (TOCTOU), the scan covers
+#: only the default domain, and the classes above are found by matching the
+#: group's path rather than NSX's referential integrity check.
+_REFERENCE_CLASSES_UNVERIFIED: tuple[str, ...] = ()
+
+#: What a clean scan does NOT prove. Carried beside every scope envelope so a
+#: success cannot be read as "nothing anywhere references this group".
+_REFERENCE_COVERAGE_NOTE = (
+    "The reference scan covers the default domain only. An empty reference "
+    "list is not proof that the group is unused: a reference can be added "
+    "after this scan, and NSX's own 409 remains authoritative."
 )
 
 #: Walk whole collections: a reference past a capped page would be missed.
@@ -309,13 +340,15 @@ def create_group(
     return result
 
 
-def reference_scan_scope() -> dict[str, list[str]]:
+def reference_scan_scope() -> dict[str, Any]:
     """Which reference classes the group-delete guard reads, and which it does not.
 
     ``checked`` is what :func:`find_group_references` walked. ``unverified``
-    names classes that may hold a reference but are not read here, so an empty
-    reference list means "none in the checked classes" — never "the group is
-    unused". NSX still refuses a delete those references block.
+    names classes that may hold a reference but are not read here — currently
+    none — so an empty reference list still means "none found in the checked
+    classes", never "the group is unused". ``coverage_note`` states that
+    explicitly for callers that only read the lists: the scan is limited to the
+    default domain, and NSX's own 409 remains authoritative.
 
     Returns fresh lists on every call: a caller mutating its copy must not
     change what the next caller is told.
@@ -323,6 +356,7 @@ def reference_scan_scope() -> dict[str, list[str]]:
     return {
         "checked": list(_REFERENCE_CLASSES_CHECKED),
         "unverified": list(_REFERENCE_CLASSES_UNVERIFIED),
+        "coverage_note": _REFERENCE_COVERAGE_NOTE,
     }
 
 
@@ -345,68 +379,243 @@ def _read_reference_collection(
     return rows
 
 
+def _read_reference_object(
+    client: NsxClient, path: str, *, params: dict[str, Any] | None = None
+) -> dict:
+    """Read one reference-bearing object (not a collection) for the scan."""
+    payload = client.get(path, params=params)
+    if not isinstance(payload, dict):
+        raise NsxApiError(
+            "Reference scan expected one object from the NSX API; nothing was deleted"
+        )
+    return payload
+
+
+def _reference_object_id(row: dict, kind: str) -> str:
+    """The id a reference walk needs to reach the next collection level."""
+    value = row.get("id") if isinstance(row, dict) else None
+    if not value:
+        raise NsxApiError(
+            f"Reference scan could not identify a {kind} returned by NSX; "
+            "nothing was deleted"
+        )
+    return str(value)
+
+
+def _reference_display(row: dict, fallback: str) -> str:
+    return sanitize(str(row.get("display_name") or row.get("id") or fallback), 120)
+
+
+def _dfw_exclusion_references(
+    client: NsxClient, group_paths: frozenset[str]
+) -> list[str]:
+    """Groups named by the DFW exclusion list.
+
+    Read through :func:`excluded_groups`, the same reader
+    :func:`exclusion_index` builds ``group_paths`` from — without the per-group
+    VM-member resolution, which a group reference scan does not need. Its
+    ``system_owned=true`` first attempt is what exposes the management VMs
+    nobody wrote into the list by hand.
+    """
+    listed = excluded_groups(client)
+    if listed.error:
+        raise NsxApiError(
+            f"Reference scan could not read the DFW exclusion list: {listed.error}; "
+            "nothing was deleted"
+        )
+    if _names_group(listed.paths, group_paths):
+        return ["DfwExclusionList:security-exclude-list"]
+    # ``excluded_groups`` falls back to the plain GET when a manager refuses
+    # ``system_owned=true``. That answer omits NSX's own exclusions, so an
+    # empty list under it is not "no exclusion references" — refuse rather
+    # than report a check that could not see part of the list.
+    if listed.scope != "system_and_user":
+        raise NsxApiError(
+            "Reference scan could not read the system-owned DFW exclusion "
+            f"list (scope={listed.scope}); nothing was deleted"
+        )
+    return []
+
+
+def _service_insertion_references(
+    client: NsxClient, group_paths: frozenset[str]
+) -> list[str]:
+    """Groups named by service-insertion profiles and instances.
+
+    Reads the two APIs NSX exposes:
+      * Policy: ``/infra/service-references/<ref>/service-profiles/<profile>/
+        group-associations`` (``ServiceProfileGroups``);
+      * Manager: ``/api/v1/serviceinsertion/services/<svc>/service-profiles/
+        <profile>/nsgroups`` (``ServiceProfileNSGroups``) and
+        ``.../service-instances/<instance>/group-associations``
+        (``ServiceInstanceNSGroups``).
+
+    The association bodies are searched whole for the group path because the
+    vendored path-only index does not carry their field names (the manager
+    schema even spells the field ``nsroups`` while its sample uses
+    ``nsgroups``). A guessed field name could miss a reference; a whole-body
+    match can only over-report.
+    """
+    refs: list[str] = []
+    for reference in _read_reference_collection(client, _SI_SERVICE_REFERENCES):
+        ref_id = _reference_object_id(reference, "service reference")
+        profiles = _read_reference_collection(
+            client, f"{_SI_SERVICE_REFERENCES}/{ref_id}/service-profiles"
+        )
+        for profile in profiles:
+            profile_id = _reference_object_id(profile, "service profile")
+            associations = _read_reference_object(
+                client,
+                f"{_SI_SERVICE_REFERENCES}/{ref_id}/service-profiles/"
+                f"{profile_id}/group-associations",
+            )
+            if _names_group(associations, group_paths):
+                refs.append(
+                    "ServiceInsertion:service-profile:"
+                    + _reference_display(profile, profile_id)
+                )
+    for service in _read_reference_collection(client, _SI_MANAGER_SERVICES):
+        service_id = _reference_object_id(service, "service-insertion service")
+        for profile in _read_reference_collection(
+            client, f"{_SI_MANAGER_SERVICES}/{service_id}/service-profiles"
+        ):
+            profile_id = _reference_object_id(profile, "service profile")
+            nsgroups = _read_reference_object(
+                client,
+                f"{_SI_MANAGER_SERVICES}/{service_id}/service-profiles/"
+                f"{profile_id}/nsgroups",
+            )
+            if _names_group(nsgroups, group_paths):
+                refs.append(
+                    "ServiceInsertion:service-profile:"
+                    + _reference_display(profile, profile_id)
+                )
+        for instance in _read_reference_collection(
+            client, f"{_SI_MANAGER_SERVICES}/{service_id}/service-instances"
+        ):
+            instance_id = _reference_object_id(instance, "service instance")
+            associations = _read_reference_object(
+                client,
+                f"{_SI_MANAGER_SERVICES}/{service_id}/service-instances/"
+                f"{instance_id}/group-associations",
+            )
+            if _names_group(associations, group_paths):
+                refs.append(
+                    "ServiceInsertion:service-instance:"
+                    + _reference_display(instance, instance_id)
+                )
+    return refs
+
+
 def find_group_references(client: NsxClient, group_id: str) -> list[str]:
     """Every entity this skill can see that references the group.
 
     * parent groups, from ``GET /infra/group-associations?intent_path=<group>``;
+    * the DFW exclusion list, whose ``members`` are group paths;
     * DFW and gateway-firewall policies whose applied-to names the group, and
       their rules whose sources, destinations or applied-to name it;
-    * IDPS (intrusion-service) policies and rules whose body names the group.
+    * IDPS (intrusion-service) policies and rules whose body names the group;
+    * the service-insertion security exclude list, redirection policies (and
+      their rules), and policy service profiles plus manager service
+      profiles/instances through their group-association endpoints;
+    * load-balancer virtual servers, whose access list can point at a group
+      (NSX 9.x stores the policy path, 4.2 stores the group identifier).
 
-    Other reference classes — ``service_insertion`` and ``load_balancer``
-    (see :func:`reference_scan_scope`) — are not read here. NSX still refuses
-    a delete they block, and such a reference can also survive a delete that
-    this scan allowed. Any read failure propagates: the caller must not read
-    "could not look" as "no references".
+    NSX can also store a group as an API-prefixed path
+    (``/policy/api/v1/infra/domains/default/groups/<id>``), which the
+    service-profile association example uses, so both forms are matched.
 
-    The IDPS rule bodies are searched whole for the group path, because the
-    vendored path-only spec index confirms their collection endpoints but not
-    their field names. Searching whole is only able to over-report, which
-    refuses a delete — never to hide a reference behind a guessed field name.
+    The IDPS, redirection, service-insertion association and LB bodies are
+    searched whole for the group path, because the vendored path-only spec
+    index confirms their collection endpoints but not all their field names.
+    Searching whole is only able to over-report, which refuses a delete — never
+    to hide a reference behind a guessed field name. Any read failure
+    propagates: the caller must not read "could not look" as "no references".
     """
     group_path = f"/infra/domains/default/groups/{group_id}"
+    group_paths = frozenset((group_path, f"/policy/api/v1{group_path}"))
     parents = _read_reference_collection(
         client, _GROUP_ASSOCIATIONS, params={"intent_path": group_path}
     )
     refs = group_references(parents)
+    refs += _dfw_exclusion_references(client, group_paths)
     for policy in _read_reference_collection(client, _SECURITY_POLICIES):
         rules = _read_reference_collection(
             client, f"{_SECURITY_POLICIES}/{policy.get('id')}/rules"
         )
-        refs += _policy_references("SecurityPolicy", policy, rules, group_path)
+        refs += _policy_references("SecurityPolicy", policy, rules, group_paths)
     for policy in _read_reference_collection(client, _GATEWAY_POLICIES):
         rules = _read_reference_collection(
             client, f"{_GATEWAY_POLICIES}/{policy.get('id')}/rules"
         )
-        refs += _policy_references("GatewayPolicy", policy, rules, group_path)
+        refs += _policy_references("GatewayPolicy", policy, rules, group_paths)
     for policy in _read_reference_collection(client, _IDPS_POLICIES):
         rules = _read_reference_collection(
             client, f"{_IDPS_POLICIES}/{policy.get('id')}/rules"
         )
-        refs += _idps_references("IDPSPolicy", policy, rules, group_path)
+        refs += _idps_references("IDPSPolicy", policy, rules, group_paths)
     for policy in _read_reference_collection(client, _IDPS_GATEWAY_POLICIES):
         rules = _read_reference_collection(
             client, f"{_IDPS_GATEWAY_POLICIES}/{policy.get('id')}/rules"
         )
-        refs += _idps_references("IDPSGatewayPolicy", policy, rules, group_path)
+        refs += _idps_references("IDPSGatewayPolicy", policy, rules, group_paths)
+
+    exclude_list = _read_reference_object(
+        client, _SI_EXCLUDE_LIST, params={"system_owned": "true"}
+    )
+    if _names_group(exclude_list, group_paths):
+        refs.append("ServiceInsertion:security-exclude-list")
+    for policy in _read_reference_collection(client, _REDIRECTION_POLICIES):
+        rules = _read_reference_collection(
+            client, f"{_REDIRECTION_POLICIES}/{policy.get('id')}/rules"
+        )
+        refs += _body_references("RedirectionPolicy", policy, rules, group_paths)
+    refs += _service_insertion_references(client, group_paths)
+    for server in _read_reference_collection(client, _LB_VIRTUAL_SERVERS):
+        name = sanitize(str(server.get("display_name") or server.get("id", "unknown")))
+        # NSX 9.x stores the group's policy path in ``group_path``; 4.2's
+        # ``group_id`` stores the group identifier, which is not a path. Match
+        # the id only inside the access-list control, so a virtual server that
+        # merely uses the same name is not read as a reference.
+        if _names_group(server, group_paths) or _names_group_id(
+            server.get("access_list_control"), group_id
+        ):
+            refs.append(f"LoadBalancer:{name}")
     return refs
 
 
 def _policy_references(
-    kind: str, policy: dict, rules: list[dict], group_path: str
+    kind: str, policy: dict, rules: list[dict], group_paths: frozenset[str]
 ) -> list[str]:
     """Where one policy names the group: its applied-to, and each rule that does."""
     name = sanitize(str(policy.get("display_name") or policy.get("id", "unknown")))
-    refs = [f"{kind}:{name} (applied-to)"] if group_path in (policy.get("scope") or []) else []
+    refs = (
+        [f"{kind}:{name} (applied-to)"]
+        if _names_group(policy.get("scope"), group_paths)
+        else []
+    )
     for rule in rules:
-        if any(group_path in (rule.get(f) or []) for f in _RULE_GROUP_FIELDS):
+        if any(_names_group(rule.get(f), group_paths) for f in _RULE_GROUP_FIELDS):
+            rule_name = sanitize(str(rule.get("display_name") or rule.get("id", "unknown")))
+            refs.append(f"{kind}:{name}/{rule_name}")
+    return refs
+
+
+def _body_references(
+    kind: str, policy: dict, rules: list[dict], group_paths: frozenset[str]
+) -> list[str]:
+    """Where a policy or one of its rules names the group anywhere in its body."""
+    name = sanitize(str(policy.get("display_name") or policy.get("id", "unknown")))
+    refs = [f"{kind}:{name}"] if _names_group(policy, group_paths) else []
+    for rule in rules:
+        if _names_group(rule, group_paths):
             rule_name = sanitize(str(rule.get("display_name") or rule.get("id", "unknown")))
             refs.append(f"{kind}:{name}/{rule_name}")
     return refs
 
 
 def _idps_references(
-    kind: str, policy: dict, rules: list[dict], group_path: str
+    kind: str, policy: dict, rules: list[dict], group_paths: frozenset[str]
 ) -> list[str]:
     """Where one IDPS policy names the group.
 
@@ -418,24 +627,35 @@ def _idps_references(
     name = sanitize(str(policy.get("display_name") or policy.get("id", "unknown")))
     refs = (
         [f"{kind}:{name} (applied-to)"]
-        if _names_group(policy.get("scope"), group_path)
+        if _names_group(policy.get("scope"), group_paths)
         else []
     )
     for rule in rules:
-        if _names_group(rule, group_path):
+        if _names_group(rule, group_paths):
             rule_name = sanitize(str(rule.get("display_name") or rule.get("id", "unknown")))
             refs.append(f"{kind}:{name}/{rule_name}")
     return refs
 
 
-def _names_group(value: Any, group_path: str) -> bool:
-    """True when ``value`` is, or contains, the group's exact policy path."""
+def _names_group(value: Any, group_paths: frozenset[str]) -> bool:
+    """True when ``value`` is, or contains, one of the group's exact paths."""
     if isinstance(value, str):
-        return value == group_path
+        return value in group_paths
     if isinstance(value, dict):
-        return any(_names_group(v, group_path) for v in value.values())
+        return any(_names_group(v, group_paths) for v in value.values())
     if isinstance(value, (list, tuple)):
-        return any(_names_group(v, group_path) for v in value)
+        return any(_names_group(v, group_paths) for v in value)
+    return False
+
+
+def _names_group_id(value: Any, group_id: str) -> bool:
+    """True when an access-list control names the group by its identifier."""
+    if isinstance(value, str):
+        return value == group_id
+    if isinstance(value, dict):
+        return any(_names_group_id(v, group_id) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_names_group_id(v, group_id) for v in value)
     return False
 
 
@@ -451,25 +671,30 @@ def group_refusal_message(group_id: str, refs: list[str]) -> str:
     more = f" (+{len(refs) - 3} more)" if len(refs) > 3 else ""
     return (
         f"Cannot delete this security group: {len(refs)} entity/entities "
-        "still reference it. Remove the group from each listed policy or rule "
-        "(a DFW rule: list_dfw_rules, update_dfw_rule, or delete_dfw_rule), "
-        f"then retry. Group: '{group_id}'. Referenced by: {shown}{more}"
+        "still reference it. Remove the group from each listed policy, rule, "
+        "exclusion list/service-insertion or LB object (DFW rule: "
+        "update_dfw_rule or delete_dfw_rule), then retry. "
+        f"Group: '{group_id}'. Referenced by: {shown}{more}"
     )
 
 
 def delete_group(client: NsxClient, group_id: str) -> dict[str, Any]:
     """Delete a security group after checking what references it.
 
-    Reads parent groups through NSX's ``/infra/group-associations`` and walks
-    DFW, gateway-firewall and IDPS policy rules for the group's path (see
-    :func:`find_group_references`). Before 2026-09-19 this read
-    ``.../groups/<id>/group-associations``, a path NSX does not have, so the
-    check could never succeed on a real NSX.
+    Reads parent groups through NSX's ``/infra/group-associations``, the DFW
+    exclusion list, and walks DFW, gateway-firewall, IDPS and redirection
+    policies, the service-insertion security exclude list, service-profile /
+    service-instance group associations and load-balancer virtual servers for
+    the group's path (see :func:`find_group_references`). Before 2026-09-19
+    this read ``.../groups/<id>/group-associations``, a path NSX does not have,
+    so the check could never succeed on a real NSX.
 
     Fails safe: if any reference read errors, deletion is aborted rather than
-    proceeding blind. The scan cannot see every reference class — the response
-    carries ``reference_scan`` naming the ``checked`` and ``unverified``
-    classes, so an empty reference list is not read as "unused".
+    proceeding blind. The response carries ``reference_scan`` naming the
+    ``checked`` and ``unverified`` classes plus a ``coverage_note``: an empty
+    reference list is still not proof the group is unused, because the scan
+    covers the default domain only, NSX may add a reference after the scan,
+    and its own 409 remains authoritative.
 
     Args:
         client: Authenticated NsxClient instance.

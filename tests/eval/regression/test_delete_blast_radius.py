@@ -32,6 +32,10 @@ GROUP_PATH = "/infra/domains/default/groups/web-vms"
 # NSX's real endpoint (SDK: "policy groups for which the given object is a member").
 ASSOC = f"/policy/api/v1/infra/group-associations?intent_path={GROUP_PATH}"
 GW_POLICIES = "/policy/api/v1/infra/domains/default/gateway-policies"
+# The reference scan reads the service-insertion exclude list as one object, so
+# a fake with no such object answers 404 and the delete is (correctly) refused.
+SI_EXCLUDE = "/policy/api/v1/infra/settings/service-insertion/security/exclude-list"
+DFW_EXCLUDE = "/policy/api/v1/infra/settings/firewall/security/exclude-list"
 
 _TOOL_MODULES = ("dfw_policy", "dfw_rules", "groups")
 
@@ -128,7 +132,9 @@ def _group(refs=(), collections=None):
     """``refs`` are parent groups that contain web-vms (what group-associations reports)."""
     return FakeNsx(
         objects={GRP: {"id": "web-vms", "display_name": "Web VMs", "path": GROUP_PATH,
-                       "expression": [{"resource_type": "Condition"}]}},
+                       "expression": [{"resource_type": "Condition"}]},
+                 DFW_EXCLUDE: {"members": []},
+                 SI_EXCLUDE: {"members": []}},
         collections={ASSOC: [{"target_type": "Group", "target_display_name": r} for r in refs],
                      **(collections or {})},
     )

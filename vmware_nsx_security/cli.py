@@ -510,6 +510,9 @@ def group_delete(
     with _audit_write(t, "delete_group", group_id):
         result = delete_group(client, group_id)
     console.print(f"[green]{result['message']}[/]")
+    note = (result.get("reference_scan") or {}).get("coverage_note")
+    if note:
+        console.print(f"[yellow]Reference scan:[/] {note}")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

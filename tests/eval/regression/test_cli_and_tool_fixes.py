@@ -132,6 +132,27 @@ def test_cli_write_failure_audited_as_error() -> None:
     assert audit.log.call_args.kwargs["operation"] == "apply_vm_tag"
 
 
+def test_cli_group_delete_shows_the_reference_scan_coverage_note() -> None:
+    """Success must not read as "nothing anywhere references this group" (H3)."""
+    from vmware_nsx_security import cli
+    from vmware_nsx_security.ops.security_group import reference_scan_scope
+
+    scan = reference_scan_scope()
+    deleted = {"status": "deleted", "message": "Security group 'web-vms' deleted.",
+               "reference_scan": scan}
+    with patch.object(cli, "_confirm_destructive", return_value=True), \
+         patch.object(cli, "_get_connection", return_value=(MagicMock(), MagicMock())), \
+         patch.object(cli, "_audit", MagicMock()), \
+         patch("vmware_nsx_security.ops.security_group.delete_group", return_value=deleted):
+        result = CliRunner().invoke(cli.app, ["group", "delete", "web-vms"])
+    assert result.exit_code == 0, result.output
+    # Rich wraps to the terminal width; compare on collapsed whitespace.
+    shown = " ".join(result.output.split())
+    assert "default domain" in shown
+    assert "not proof" in shown.lower()
+    assert scan["coverage_note"] in shown
+
+
 # ── Traceflow cleanup + poll budget ──────────────────────────────────────
 
 
