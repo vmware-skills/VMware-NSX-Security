@@ -1336,6 +1336,21 @@ This release tracks vmware-pilot v1.5.17 (new `investigate_alert` template + `re
 
 # Release Notes
 
+<!-- weekly-highlights:2026-12-07:start -->
+## This week — 7–13 December 2026
+
+Based on main and published releases at the time of this update.
+
+- Released 1.17.5 and 1.18.0: group-delete checks now include IDPS, DFW exclusions, service insertion and load-balancer references; failed or truncated reads refuse deletion.
+- Previews and results expose scan scope and limitations. A clean scan is not proof a group is unused: coverage is limited to the default domain and references can change after inspection.
+- API-contract and synthetic checks passed; live NSX behavior remains unverified for this batch.
+
+### 中文
+
+- 发布 1.17.5 与 1.18.0：安全组删除检查补入 IDPS、DFW 排除列表、服务插入和负载均衡引用；读取失败或截断时拒绝删除。
+- 预览和结果明确检查范围及限制。干净扫描不证明安全组未被使用：仅覆盖默认域，且检查后引用仍可能变化。
+- API 契约与合成检查通过，本批未验收真实 NSX 行为。
+<!-- weekly-highlights:2026-12-07:end -->
 
 ## v1.4.6 — 2026-04-06
 
